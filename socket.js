@@ -167,7 +167,7 @@ const initialize = async () => {
                          JOIN user B ON A.sender_id = B.id
                          JOIN insignia C ON B.insignia_level = C.insignia_level
                          WHERE A.room_id = ?
-                         ORDER BY A.created_at DESC
+                         ORDER BY A.created_at ASC
                          LIMIT 0, 10;`, {
                             replacements : [roomId],
                             type : 'SELECT'
@@ -409,16 +409,14 @@ const initialize = async () => {
                         type: 'INSERT'
                     }
                 );
-
-                // socket.emit('userBlocked', { status: STATUS_OK, data: API_CALL_SUCCESS});
-
+            
                 // 채팅 차단 시 해당 채팅방 내 시스템 메시지 제공 ( 시스템 타입 제공 가능 여부 )
                 io.to(roomId).emit("chat", {
                     from: userId,
                     nick_name: 'System',
                     img : null,
                     insignia_img : null,
-                    content: `${socket.nick_name}님이 ${block_user_nickname}님을 차단했습니다.`,
+                    content: `${block_user_nickname}님을 차단했습니다.`,
                     created_at: getDatetime(new Date()),
                     roomId,
                     system : true
@@ -436,8 +434,6 @@ const initialize = async () => {
 
                 socket.emit("blockList", blockList);
 
-                // logger.info(`user_id: ${userId} blocked user_id: ${blockUserId} in room_id: ${roomId}`);
-
             } catch (error) {
                 logger.error(`WebServer - ERROR: ${error.message} (stack: ${error.stack})`);
                 socket.emit('userBlockError', {
@@ -446,44 +442,67 @@ const initialize = async () => {
                 });
             }
         });
-    });
 
-    socket.on("userReport", async (roomId, reportedId, reason) => {
+        socket.on("userReport", async (roomId, reportedId, reason) => {
+            try {
+                // 이미 신고했는지 확인
+                const [exists] = await db.query(`
+                    SELECT COUNT(*) AS count
+                    FROM socket_report
+                    WHERE room_id = ? AND user_id = ? AND reported_id = ?;`, {
+                        replacements: [roomId, userId, reportedId],
+                        type: 'SELECT'
+                    }
+                );
 
-        try {
-            // 이미 신고했는지 확인
-            const [exists] = await db.query(`
-                SELECT COUNT(*) AS count
-                FROM socket_report
-                WHERE room_id = ? AND user_id = ? AND reported_id = ?;`, {
-                    replacements: [roomId, userId, reportedId],
-                    type: 'SELECT'
+                if (exists.count > 0) {
+                    return socket.emit('userReportError', { status: STATUS_FAILED, data: { code: StatusCodes.CONFLICT, msg: 'already_reported' }});
                 }
-            );
 
-            if (exists.count > 0) {
-                return socket.emit('userReportError', { status: STATUS_FAILED, data: { code: StatusCodes.CONFLICT, msg: 'already_reported' }});
+                let selected_ReportUser = await db.query(`
+                    SELECT nick_name
+                    FROM user
+                    WHERE id = ?;`, {
+                        replacements : [reportedId],
+                        type : 'SELECT'
+                });
+
+                const report_user_nickname = selected_ReportUser[0].nick_name;
+
+                // 채팅 차단 시 해당 채팅방 내 시스템 메시지 제공 ( 시스템 타입 제공 가능 여부 )
+                io.to(roomId).emit("chat", {
+                    from: userId,
+                    nick_name: 'System',
+                    img : null,
+                    insignia_img : null,
+                    content: `${report_user_nickname}님을 신고했습니다.`,
+                    created_at: getDatetime(new Date()),
+                    roomId,
+                    system : true
+                });
+
+                // 신고 등록
+                await db.query(`
+                    INSERT INTO socket_report(room_id, user_id, reported_id, reason)
+                    VALUES(?, ?, ?, ?);`, {
+                        replacements: [roomId, userId, reportedId, reason],
+                        type: 'INSERT'
+                    }
+                );
+
+                socket.emit('userReported', { status: STATUS_OK, data: API_CALL_SUCCESS});
+
+            } catch (error) {
+                logger.error(`WebServer - ERROR: ${error.message} (stack: ${error.stack})`);
+                socket.emit('userReportError', {
+                    status: STATUS_FAILED,
+                    data: { code: error?.status || StatusCodes.INTERNAL_SERVER_ERROR, msg: error?.message || error },
+                });
             }
-
-            // 신고 등록
-            await db.query(`
-                INSERT INTO socket_report(room_id, user_id, reported_id, reason)
-                VALUES(?, ?, ?, ?);`, {
-                    replacements: [roomId, userId, reportedId, reason],
-                    type: 'INSERT'
-                }
-            );
-
-            socket.emit('userReported', { status: STATUS_OK, data: API_CALL_SUCCESS});
-
-        } catch (error) {
-            logger.error(`WebServer - ERROR: ${error.message} (stack: ${error.stack})`);
-            socket.emit('userReportError', {
-                status: STATUS_FAILED,
-                data: { code: error?.status || StatusCodes.INTERNAL_SERVER_ERROR, msg: error?.message || error },
-            });
-        }
+        });
     });
+
+    
 
     httpServer.listen(4078, () => {
         console.log("🚀 소켓 서버 실행 중 on http://localhost:4078/feedbag/socket");

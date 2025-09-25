@@ -445,6 +445,11 @@ const initialize = async () => {
 
         socket.on("userReport", async (roomId, reportedId, reason) => {
             try {
+
+                console.log(roomId);
+                console.log(reportedId);
+                console.log(reason);
+                console.log(userId);
                 // 이미 신고했는지 확인
                 const [exists] = await db.query(`
                     SELECT COUNT(*) AS count

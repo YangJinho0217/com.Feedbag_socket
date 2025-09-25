@@ -167,7 +167,7 @@ const initialize = async () => {
                          JOIN user B ON A.sender_id = B.id
                          JOIN insignia C ON B.insignia_level = C.insignia_level
                          WHERE A.room_id = ?
-                         ORDER BY A.created_at ASC
+                         ORDER BY A.created_at DESC
                          LIMIT 0, 10;`, {
                             replacements : [roomId],
                             type : 'SELECT'
@@ -374,7 +374,7 @@ const initialize = async () => {
             }
         });
 
-        socket.on("userBlock", async (roomId, blockUserId) => {
+        socket.on("userBlock", async ({roomId, blockUserId}) => {
 
             try {
                 // 이미 차단되어 있는지 확인
@@ -443,7 +443,7 @@ const initialize = async () => {
             }
         });
 
-        socket.on("userReport", async (roomId, reportedId, reason) => {
+        socket.on("userReport", async ({roomId, reportedId, reason}) => {
             try {
 
                 console.log(roomId);
@@ -460,9 +460,7 @@ const initialize = async () => {
                     }
                 );
 
-                if (exists.count > 0) {
-                    return socket.emit('userReportError', { status: STATUS_FAILED, data: { code: StatusCodes.CONFLICT, msg: 'already_reported' }});
-                }
+                // let report_user_nickname;
 
                 let selected_ReportUser = await db.query(`
                     SELECT nick_name
@@ -473,6 +471,22 @@ const initialize = async () => {
                 });
 
                 const report_user_nickname = selected_ReportUser[0].nick_name;
+
+                if (exists.count > 0) {
+
+                    io.to(roomId).emit("chat", {
+                        from: userId,
+                        nick_name: 'System',
+                        img : null,
+                        insignia_img : null,
+                        content: `${report_user_nickname}님을 이미 신고했습니다.`,
+                        created_at: getDatetime(new Date()),
+                        roomId,
+                        system : true
+                    });
+
+                    return socket.emit('userReportError', { status: STATUS_FAILED, data: { code: StatusCodes.CONFLICT, msg: 'already_reported' }});
+                }
 
                 // 채팅 차단 시 해당 채팅방 내 시스템 메시지 제공 ( 시스템 타입 제공 가능 여부 )
                 io.to(roomId).emit("chat", {

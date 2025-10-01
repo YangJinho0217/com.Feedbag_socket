@@ -166,10 +166,14 @@ const initialize = async () => {
                          FROM socket_message A
                          JOIN user B ON A.sender_id = B.id
                          JOIN insignia C ON B.insignia_level = C.insignia_level
+                         LEFT JOIN user_block UB1 ON UB1.user_id = ? AND UB1.block_user_id = A.sender_id
+                         LEFT JOIN user_block UB2 ON UB2.user_id = A.sender_id AND UB2.block_user_id = ?
                          WHERE A.room_id = ?
+                         AND UB1.block_user_id IS NULL
+                         AND UB2.block_user_id IS NULL
                          ORDER BY A.created_at DESC
                          LIMIT 0, 10;`, {
-                            replacements : [roomId],
+                            replacements : [userId, userId, roomId],
                             type : 'SELECT'
                          }
                     )
@@ -199,18 +203,22 @@ const initialize = async () => {
         /**
          * * User Blcok List
          */
-        socket.on("blockList", async({ }) => {
+        socket.on("blockList", async() => {
+
             try {
                 const blockList = await db.query(`
-                    SELECT A.blocked_id, B.nick_name
-                    FROM socket_block_user A
+                    SELECT A.block_user_id, B.nick_name
+                    FROM user_block A
                     JOIN user B ON A.blocked_id = B.id
                     WHERE A.user_id = ?;`,{
                         replacements: [userId], 
                         type: "SELECT"
                     }
                 );
+
+                console.log("======================================= blockList : ", blockList);
                 socket.emit("blockList", blockList);
+
             } catch(error) {
 
                 logger.error(`WebServer - ERROR: ${error.message} (stack: ${error.stack})`);
@@ -376,37 +384,65 @@ const initialize = async () => {
 
         socket.on("userBlock", async ({roomId, blockUserId}) => {
 
+            let conn = undefined;
+
             try {
                 // 이미 차단되어 있는지 확인
                 const [exists] = await db.query(`
                     SELECT COUNT(*) AS count
-                    FROM socket_block_user
-                    WHERE user_id = ? AND blocked_id = ?;`, {
+                    FROM user_block
+                    WHERE user_id = ? AND block_user_id = ?;`, {
                         replacements: [userId, blockUserId],
                         type: 'SELECT'
                     }
                 );
 
+                // let selected_blockUser = await db.query(`
+                //     SELECT nick_name
+                //     FROM user
+                //     WHERE id = ?;`, {
+                //         replacements : [blockUserId],
+                //         type : 'SELECT'
+                // });
+
+                // const block_user_nickname = selected_blockUser[0].nick_name;
+
                 if (exists.count > 0) {
+                    // 채팅 차단 시 해당 채팅방 내 시스템 메시지 제공 ( 시스템 타입 제공 가능 여부 )
+                    io.to(roomId).emit("chat", {
+                        from: userId,
+                        nick_name: 'System',
+                        img : null,
+                        insignia_img : null,
+                        content: `${block_user_nickname}님을 이미 차단했습니다.`,
+                        created_at: getDatetime(new Date()),
+                        roomId,
+                        system : true
+                    });
                     return socket.emit('userBlockError', { status: STATUS_FAILED, data: { code: StatusCodes.CONFLICT, msg: 'already_blocked' }});
                 }
 
-                let selected_blockUser = await db.query(`
-                    SELECT nick_name
-                    FROM user
-                    WHERE id = ?;`, {
-                        replacements : [blockUserId],
-                        type : 'SELECT'
-                });
-
-                const block_user_nickname = selected_blockUser[0].nick_name;
-
+                conn = await db.transaction();
+                
                 // 차단 등록
                 await db.query(`
-                    INSERT INTO socket_block_user(user_id, blocked_id)
+                    INSERT INTO user_block(user_id, block_user_id)
                     VALUES(?, ?);`, {
                         replacements: [userId, blockUserId],
-                        type: 'INSERT'
+                        type: 'INSERT',
+                        transaction : conn
+                    }
+                );
+
+                const blockList = await db.query(`
+                    SELECT A.block_user_id, B.nick_name
+                    FROM user_blcok A
+                    JOIN user B ON A.block_user_id = B.id
+                    WHERE A.user_id       = ?
+                      AND A.block_user_id = ?;`,{
+                        replacements: [userId, blockUserId], 
+                        type: "SELECT",
+                        transaction : conn
                     }
                 );
             
@@ -416,21 +452,11 @@ const initialize = async () => {
                     nick_name: 'System',
                     img : null,
                     insignia_img : null,
-                    content: `${block_user_nickname}님을 차단했습니다.`,
+                    content: `${blockList[0].nick_name} 님을 차단했습니다.`,
                     created_at: getDatetime(new Date()),
                     roomId,
                     system : true
                 });
-
-                const blockList = await db.query(`
-                    SELECT A.blocked_id, B.nick_name
-                    FROM socket_block_user A
-                    JOIN user B ON A.blocked_id = B.id
-                    WHERE A.user_id = ?;`,{
-                        replacements: [userId], 
-                        type: "SELECT"
-                    }
-                );
 
                 socket.emit("blockList", blockList);
 
@@ -446,10 +472,10 @@ const initialize = async () => {
         socket.on("userReport", async ({roomId, reportedId, reason}) => {
             try {
 
-                console.log(roomId);
-                console.log(reportedId);
-                console.log(reason);
-                console.log(userId);
+                // console.log(roomId);
+                // console.log(reportedId);
+                // console.log(reason);
+                // console.log(userId);
                 // 이미 신고했는지 확인
                 const [exists] = await db.query(`
                     SELECT COUNT(*) AS count
@@ -487,6 +513,7 @@ const initialize = async () => {
 
                     return socket.emit('userReportError', { status: STATUS_FAILED, data: { code: StatusCodes.CONFLICT, msg: 'already_reported' }});
                 }
+
 
                 // 채팅 차단 시 해당 채팅방 내 시스템 메시지 제공 ( 시스템 타입 제공 가능 여부 )
                 io.to(roomId).emit("chat", {
